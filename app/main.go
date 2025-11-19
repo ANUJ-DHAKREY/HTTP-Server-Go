@@ -6,11 +6,22 @@ import (
 	"log"
 	"net"
 	"os"
+	"strconv"
 )
 
 // Ensures gofmt doesn't remove the "net" and "os" imports above (feel free to remove this!)
 var _ = net.Listen
 var _ = os.Exit
+
+const HTTP_OK_RESPONSE = "HTTP/1.1 200 OK\r\n\r\n"
+const HEADER_CONTENT_TYPE = "Content-Type"
+const HEADER_CONTENT_LENGTH = "Content-Length"
+
+var CONTENT_TYPE_HEADER_ENUM = map[string]string{
+	"text": "text/plain",
+	"html": "text/html",
+	"json": "application/json",
+}
 
 func main() {
 	// You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -47,22 +58,36 @@ func main() {
 	}
 
 	requestLine := bytes.Split(buf, []byte(" "))
-	// fmt.Println("HTTP Verb: ", string(requestLine[0]))
-	// fmt.Println("HTTP Path: ", string(requestLine[1]))
-	// fmt.Println("HTTP Version: ", string(requestLine[2]))
-	requestPath := string(requestLine[1])
-
-	if requestPath != "/" {
-		_, err = conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
+	requestPath := requestLine[1]
+	if(string(requestPath) == "/"){
+		_, err = conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
+		if err != nil {
+			fmt.Println("Error writing to connection: ", err.Error())
+		}
+		return;
+	}
+	fmt.Println(1);
+	splittedRequestPath := bytes.Split(requestPath, []byte("/"))
+	fmt.Println("Request path segments: ", splittedRequestPath)
+	fmt.Println(string(splittedRequestPath[0]));
+	if string(splittedRequestPath[1]) == "echo" && (len(splittedRequestPath) > 2) {
+		fmt.Println(2);
+		contentLength := len(splittedRequestPath[2]); 
+		responseBody := append([]byte("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "), []byte(strconv.Itoa(contentLength))...);
+		responseBody = append(responseBody,[]byte("\r\n\r\n")...); 	
+		responseBody = append(responseBody,splittedRequestPath[2]...);
+		_, err = conn.Write(responseBody);
 		if err != nil {
 			fmt.Println("Error writing to connection: ", err.Error())
 		}
 		return
-	}
-
-	_, err = conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
-	if err != nil {
-		fmt.Println("Error writing to connection: ", err.Error())
+	} else{
+		fmt.Println(3);
+		_, err = conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
+		if err != nil {
+			fmt.Println("Error writing to connection: ", err.Error())
+		}
+		return	
 	}
 
 }
