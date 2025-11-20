@@ -24,24 +24,10 @@ var CONTENT_TYPE_HEADER_ENUM = map[string]string{
 	"json": "application/json",
 }
 
-func main() {
-	fmt.Println("Logs from your program will appear here!")
-
-
-	l, err := net.Listen("tcp", "0.0.0.0:4221")
-	if err != nil {
-		fmt.Println("Failed to bind to port 4221")
-		os.Exit(1)
-	}
-
-	conn, err := l.Accept()
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	defer conn.Close()
+func handleConnection(connectionObj net.Conn) {
+	defer connectionObj.Close()
 	buf := make([]byte, 1024)
-	conn.Read(buf)
+	_, err := connectionObj.Read(buf)
 
 	index := bytes.Index(buf, []byte("\r\n"))
 	if index != -1 {
@@ -59,7 +45,7 @@ func main() {
 	requestLine := bytes.Split(requestSection[0], []byte(" "))	
 	requestPath := requestLine[1]
 	if(string(requestPath) == "/"){
-		_, err = conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
+		_, err = connectionObj.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
 		if err != nil {
 			fmt.Println("Error writing to connection: ", err.Error())
 		}
@@ -86,7 +72,7 @@ func main() {
 		responseBody := append([]byte("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "), []byte(strconv.Itoa(contentLength))...);
 		responseBody = append(responseBody,[]byte("\r\n\r\n")...); 	
 		responseBody = append(responseBody,splittedRequestPath[2]...);
-		_, err = conn.Write(responseBody);
+		_, err = connectionObj.Write(responseBody);
 		if err != nil {
 			fmt.Println("Error writing to connection: ", err.Error())
 		}
@@ -114,17 +100,40 @@ func main() {
 			//HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\n\r\nfoobar/1.2.3
 			contentLength := len(content); 
 			responseBody := fmt.Appendf(nil,"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s",contentLength,string(content))
-			_, err := conn.Write(responseBody);
+			_, err := connectionObj.Write(responseBody);
 			if(err != nil ){
 				log.Fatal(err);
 			} 
 		}
 	} else{
-		_, err = conn.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
+		_, err = connectionObj.Write([]byte("HTTP/1.1 404 Not Found\r\n\r\n"))
 		if err != nil {
 			fmt.Println("Error writing to connection: ", err.Error())
 		}
 		return	
 	}
+	
+}
+
+func main() {
+	fmt.Println("Logs from your program will appear here!")
+
+
+	listener, err := net.Listen("tcp", "0.0.0.0:4221")
+	if err != nil {
+		fmt.Println("Failed to bind to port 4221")
+		os.Exit(1)
+	}
+
+	for {
+		conn , err := listener.Accept();
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		go handleConnection(conn);
+	}
+
+
 
 }
