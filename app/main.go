@@ -9,12 +9,14 @@ import (
 	"net"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 )
 
 const HTTP_OK_RESPONSE = "HTTP/1.1 200 OK\r\n\r\n"
 const HEADER_CONTENT_TYPE = "Content-Type"
 const HEADER_CONTENT_LENGTH = "Content-Length"
+const HTTP_CREATED_RESPONSE = "HTTP/1.1 201 Created\r\n\r\n"
 
 var CONTENT_TYPE_HEADER_ENUM = map[string]string{
 	"text": "text/plain",
@@ -118,34 +120,51 @@ func responseInternalServerError() []byte {
 	return []byte("HTTP/1.1 500 Not Found\r\n\r\n")
 }
 
-func handleStaticFilesRequest(connectionObj net.Conn, req *Request, directoryPath string) {
-	if req.Method == "GET" {
-		spliitedRequestedPath := strings.Split(req.Path, "/");
-		sizeOfSplittedPath := len(spliitedRequestedPath);
-		if(sizeOfSplittedPath < 2) {
-			connectionObj.Write(responseNotFound())
-			return
-		}
+func reponseBadRequest () []byte {
+	return []byte("HTTP/1.1 403 Not Found\r\n\r\n")
+}
 
-		if(string(spliitedRequestedPath[1]) == "files") {
-			fileName := spliitedRequestedPath[2];
+func handleStaticFilesRequest(connectionObj net.Conn, req *Request, directoryPath string) {
+	spliitedRequestedPath := strings.Split(req.Path, "/");
+	sizeOfSplittedPath := len(spliitedRequestedPath);
+	if(sizeOfSplittedPath < 2) {
+		connectionObj.Write(responseNotFound())
+		return
+	}
+
+	if(string(spliitedRequestedPath[1]) == "files") {
+		fileName := spliitedRequestedPath[2];
+		if  req.Method == "GET" {
 			fileContents,err := os.ReadFile(path.Join(directoryPath,fileName));	
 			if err != nil {
-				fmt.Println(err)
 				connectionObj.Write(responseNotFound());
 			}
 			connectionObj.Write(responseFileContent(fileContents));	
 			return
+		} else if req.Method == "POST" {
+			///write the file
+			reqBodyContentLength, ok := req.Headers["content-length"];
+				if !ok {
+					connectionObj.Write(reponseBadRequest())
+				}
+			content_length, err :=strconv.Atoi(reqBodyContentLength);
+				if err != nil {
+				connectionObj.Write(reponseBadRequest())		
+			} 
+			fileContent := req.Body[:content_length];
+			os.WriteFile(path.Join(directoryPath,fileName), fileContent, 0644)
+			connectionObj.Write([]byte(HTTP_CREATED_RESPONSE));
+			//reponde with 201
+
 		} else {
-			connectionObj.Write(responseNotFound());
+			connectionObj.Write(responseNotFound())
 			return
 		}
-	} else if req.Method == "POST" {
-
 	} else {
-		connectionObj.Write(responseNotFound())
+		connectionObj.Write(responseNotFound());
 		return
 	}
+
 }
 
 func handleConnection(connectionObj net.Conn) {
