@@ -129,13 +129,17 @@ func responseCompressedBody(bodyToCompress []byte) []byte {
 	var buffer bytes.Buffer;
 	gz := gzip.NewWriter(&buffer)
 	_,err := gz.Write(bodyToCompress);
-
 	if err != nil {
 		return responseEcho(string(bodyToCompress));
 	}
+	if err := gz.Close(); err != nil {
+        return responseEcho(string(bodyToCompress))
+    }
+
 	compressedBody := buffer.Bytes()
 	contentLength := len(compressedBody)
-	return []byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", contentLength, compressedBody)) 	
+	response := []byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n", contentLength))
+	return append(response, compressedBody...);
 }
 
 func handleStaticFilesRequest(connectionObj net.Conn, req *Request, directoryPath string) {
