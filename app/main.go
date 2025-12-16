@@ -221,6 +221,10 @@ func handleConnection(connectionObj net.Conn) {
 			return
 		}
 		clientAcceptedEncodings := bytes.Split([]byte(acceptEncodingHeader),[]byte(","))
+		for index := range clientAcceptedEncodings {
+			clientAcceptedEncodings[index] = []byte(strings.Trim(string(clientAcceptedEncodings[index])," "));
+		}
+		
 		if(contains(clientAcceptedEncodings,[]byte("gzip"))) {
 			connectionObj.Write(responseCompressedBody([]byte(splittedRequestPath[2])))	
 		}
