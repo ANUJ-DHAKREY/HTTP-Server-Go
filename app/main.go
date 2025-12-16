@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -124,6 +125,19 @@ func reponseBadRequest () []byte {
 	return []byte("HTTP/1.1 403 Not Found\r\n\r\n")
 }
 
+func responseCompressedBody(bodyToCompress []byte) []byte {
+	var buffer bytes.Buffer;
+	gz := gzip.NewWriter(&buffer)
+	_,err := gz.Write(bodyToCompress);
+
+	if err != nil {
+		return responseEcho(string(bodyToCompress));
+	}
+	compressedBody := buffer.Bytes()
+	contentLength := len(compressedBody)
+	return []byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", contentLength, compressedBody)) 	
+}
+
 func handleStaticFilesRequest(connectionObj net.Conn, req *Request, directoryPath string) {
 	spliitedRequestedPath := strings.Split(req.Path, "/");
 	sizeOfSplittedPath := len(spliitedRequestedPath);
@@ -167,6 +181,14 @@ func handleStaticFilesRequest(connectionObj net.Conn, req *Request, directoryPat
 
 }
 
+func contains(arr [][]byte ,value []byte) bool {
+	for _, val := range arr {
+		if bytes.Equal(val,value) {
+			return true;
+		}
+	}
+	return false;
+}
 func handleConnection(connectionObj net.Conn) {
 	defer connectionObj.Close()
 
@@ -193,8 +215,16 @@ func handleConnection(connectionObj net.Conn) {
 		connectionObj.Write(responseOK())
 		return
 	} else if len(splittedRequestPath) > 2 && splittedRequestPath[1] == "echo" {
+		acceptEncodingHeader, exist := req.Headers["accept-encoding"];
+		if !exist {
+			connectionObj.Write(responseEcho(splittedRequestPath[2]))
+			return
+		}
+		clientAcceptedEncodings := bytes.Split([]byte(acceptEncodingHeader),[]byte(","))
+		if(contains(clientAcceptedEncodings,[]byte("gzip"))) {
+			connectionObj.Write(responseCompressedBody([]byte(splittedRequestPath[2])))	
+		}
 		connectionObj.Write(responseEcho(splittedRequestPath[2]))
-		return
 	} else if splittedRequestPath[1] == "user-agent" {
 		agent, exist := req.Headers["user-agent"]
 		if !exist {
