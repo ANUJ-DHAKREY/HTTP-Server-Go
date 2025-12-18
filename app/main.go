@@ -20,6 +20,16 @@ const HEADER_CONTENT_TYPE = "Content-Type"
 const HEADER_CONTENT_LENGTH = "Content-Length"
 const HTTP_CREATED_RESPONSE = "HTTP/1.1 201 Created\r\n\r\n"
 const MAX_REQUEST_SIZE = 4096 // 4 KB
+const HTTP_1_1 = "HTTP/1.1"
+
+var HTTP_STATUS_CODES = map[string]string{
+	"200": "OK",
+	"201": "Created",
+	"400": "Bad Request",
+	"404": "Not Found",
+	"500": "Internal Server Error",
+}
+
 var CONTENT_TYPE_HEADER_ENUM = map[string]string{
 	"text": "text/plain",
 	"html": "text/html",
@@ -54,6 +64,11 @@ type Request struct {
 	Path    string
 	Headers map[string]string
 	Body    []byte
+}
+type Response struct {
+	StatusCode string
+	Headers    map[string]string
+	Body       []byte
 }
 
 func parseRequestLineAndHeaders(buf []byte) (*Request, error) {
@@ -98,59 +113,45 @@ func parseRequestLineAndHeaders(buf []byte) (*Request, error) {
 	}, nil
 }
 
-func responseOK() []byte {
-	return []byte("HTTP/1.1 200 OK\r\n\r\n")
-}
-
-func responseEcho(msg string) []byte {
-	contentLength := len(msg)
-	return []byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", contentLength, msg))
-}
-
-func responseUserAgent(agent string) []byte {
-	contentLength := len(agent)
-	return []byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", contentLength, agent))
-}
-
-func responseFileContent(fileContents []byte) []byte {
-	contentLength := len(fileContents)
-	return []byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\n\r\n%s", contentLength, fileContents))
-}
-
-func responseNotFound() []byte {
-	return []byte("HTTP/1.1 404 Not Found\r\n\r\n")
-}
-
-func responseInternalServerError() []byte {
-	return []byte("HTTP/1.1 500 Not Found\r\n\r\n")
-}
-
-func reponseBadRequest() []byte {
-	return []byte("HTTP/1.1 403 Not Found\r\n\r\n")
-}
-
-func responseCompressedBody(bodyToCompress []byte) []byte {
+func handleGzipResponse(bodyToCompress []byte, res *Response) {
 	var buffer bytes.Buffer
 	gz := gzip.NewWriter(&buffer)
 	_, err := gz.Write(bodyToCompress)
 	if err != nil {
-		return responseEcho(string(bodyToCompress))
+		res.StatusCode = "200"
+		res.Body = bodyToCompress
+		addHeaders(res.Headers, map[string]string{
+			"Content-Type":   "text/plain",
+			"Content-Length": strconv.Itoa(len(bodyToCompress)),
+		})
+		return
 	}
 	if err := gz.Close(); err != nil {
-		return responseEcho(string(bodyToCompress))
+		res.StatusCode = "200"
+		res.Body = bodyToCompress
+		addHeaders(res.Headers, map[string]string{
+			"Content-Type":   "text/plain",
+			"Content-Length": strconv.Itoa(len(bodyToCompress)),
+		})
+		return
 	}
 
 	compressedBody := buffer.Bytes()
 	contentLength := len(compressedBody)
-	response := []byte(fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n", contentLength))
-	return append(response, compressedBody...)
+	res.StatusCode = "200"
+	res.Body = compressedBody
+	addHeaders(res.Headers, map[string]string{
+		"Content-Type":     "text/plain",
+		"Content-Encoding": "gzip",
+		"Content-Length":   strconv.Itoa(contentLength),
+	})
 }
 
-func handleStaticFilesRequest(connectionObj net.Conn, req *Request, directoryPath string) {
+func handleStaticFilesRequest(req *Request, res *Response, directoryPath string) {
 	spliitedRequestedPath := strings.Split(req.Path, "/")
 	sizeOfSplittedPath := len(spliitedRequestedPath)
 	if sizeOfSplittedPath < 2 {
-		connectionObj.Write(responseNotFound())
+		*res = Response{StatusCode: "404"}
 		return
 	}
 
@@ -160,34 +161,34 @@ func handleStaticFilesRequest(connectionObj net.Conn, req *Request, directoryPat
 		case "GET":
 			fileContents, err := os.ReadFile(path.Join(directoryPath, fileName))
 			if err != nil {
-				connectionObj.Write(responseNotFound())
+				*res = Response{StatusCode: "404"}
+				return
 			}
-			connectionObj.Write(responseFileContent(fileContents))
-			return
+			res.StatusCode = "200"
+			res.Body = fileContents
+			res.Headers["Content-Type"] = "application/octet-stream"
+			res.Headers["Content-Length"] = strconv.Itoa(len(fileContents))
 		case "POST":
 			///write the file
 			reqBodyContentLength, ok := req.Headers["content-length"]
 			if !ok {
-				connectionObj.Write(reponseBadRequest())
+				*res = Response{StatusCode: "400"}
+				return
 			}
 			content_length, err := strconv.Atoi(reqBodyContentLength)
 			if err != nil {
-				connectionObj.Write(reponseBadRequest())
+				*res = Response{StatusCode: "400"}
+				return
 			}
 			fileContent := req.Body[:content_length]
 			os.WriteFile(path.Join(directoryPath, fileName), fileContent, 0644)
-			connectionObj.Write([]byte(HTTP_CREATED_RESPONSE))
-			//reponde with 201
-
+			*res = Response{StatusCode: "201"}
 		default:
-			connectionObj.Write(responseNotFound())
-			return
+			*res = Response{StatusCode: "404"}
 		}
 	} else {
-		connectionObj.Write(responseNotFound())
-		return
+		*res = Response{StatusCode: "404"}
 	}
-
 }
 
 func contains(arr [][]byte, value []byte) bool {
@@ -202,6 +203,7 @@ func contains(arr [][]byte, value []byte) bool {
 func closePersistentConnection(headers map[string]string) bool {
 	value, exist := headers["connection"]
 	if exist && strings.Trim(strings.ToLower(value), " ") == "close" {
+		fmt.Println("Closing persistent connection as per client request")
 		return true
 	}
 
@@ -219,46 +221,85 @@ func readSocketData(connectionObj net.Conn, requestBufferQueue *[]byte) error {
 	return nil
 }
 
-func processRequest(connectionObj net.Conn, req *Request) bool {
+func addHeaders(headers map[string]string, new map[string]string) {
+	for k, v := range new {
+		headers[k] = v
+	}
+}
+
+func processRequest(req *Request) Response {
 	closeConnection := closePersistentConnection(req.Headers)
 	directoryPath := validateArgs()
-
+	var res Response
+	if closeConnection {
+		res.Headers = map[string]string{
+			"Connection": "close",
+		}
+	} else {
+		res.Headers = map[string]string{
+			"Connection": "keep-alive",
+		}
+	}
 	if directoryPath != "" {
-		handleStaticFilesRequest(connectionObj, req, directoryPath)
-		return closeConnection
+		handleStaticFilesRequest(req, &res, directoryPath)
+		return res
 	}
 	splittedRequestPath := strings.Split(req.Path, "/")
 	if req.Path == "/" {
-		connectionObj.Write(responseOK())
-		return closeConnection
+		return Response{StatusCode: "200"}
 	} else if len(splittedRequestPath) > 2 && splittedRequestPath[1] == "echo" {
 		acceptEncodingHeader, exist := req.Headers["accept-encoding"]
 		if !exist {
-			connectionObj.Write(responseEcho(splittedRequestPath[2]))
-			return closeConnection
+			res.StatusCode = "200"
+			res.Body = []byte(splittedRequestPath[2])
+			addHeaders(res.Headers, map[string]string{"Content-Type": "text/plain", "Content-Length": strconv.Itoa(len(splittedRequestPath[2]))})
+			return res
 		}
 		clientAcceptedEncodings := bytes.Split([]byte(acceptEncodingHeader), []byte(","))
 		for index := range clientAcceptedEncodings {
 			clientAcceptedEncodings[index] = []byte(strings.Trim(string(clientAcceptedEncodings[index]), " "))
 		}
 		if contains(clientAcceptedEncodings, []byte("gzip")) {
-			connectionObj.Write(responseCompressedBody([]byte(splittedRequestPath[2])))
+			handleGzipResponse([]byte(splittedRequestPath[2]), &res)
+			return res
 		}
-		connectionObj.Write(responseEcho(splittedRequestPath[2]))
+		res.StatusCode = "200"
+		res.Body = []byte(splittedRequestPath[2])
+		addHeaders(res.Headers, map[string]string{"Content-Type": "text/plain", "Content-Length": strconv.Itoa(len(splittedRequestPath[2]))})
+		return res
 	} else if splittedRequestPath[1] == "user-agent" {
 		agent, exist := req.Headers["user-agent"]
 		if !exist {
-			log.Fatal("user-agent key does not exist")
+			res.StatusCode = "400"
+			return res
 		}
-		connectionObj.Write(responseUserAgent(agent))
-		return closeConnection
+		res.StatusCode = "200"
+		res.Body = []byte(agent)
+		addHeaders(res.Headers, map[string]string{
+			"Content-Type":   "text/plain",
+			"Content-Length": strconv.Itoa(len(agent)),
+		})
+		return res
 	} else {
-		connectionObj.Write(responseNotFound())
-		return closeConnection
+		res.StatusCode = "404"
+		return res
 	}
-	return closeConnection
 }
 
+func handleResponse(connectionObj net.Conn, res *Response) {
+	statusLine := fmt.Sprintf("%s %s %s\r\n", HTTP_1_1, res.StatusCode, HTTP_STATUS_CODES[res.StatusCode])
+	var headersBuilder strings.Builder
+	for key, value := range res.Headers {
+		headersBuilder.WriteString(fmt.Sprintf("%s: %s\r\n", key, value))
+	}
+	headersBuilder.WriteString("\r\n")
+	responseBytes := []byte(statusLine + headersBuilder.String())
+	responseBytes = append(responseBytes, res.Body...)
+	_, err := connectionObj.Write(responseBytes)
+	if err != nil {
+		fmt.Println("Error writing response to connection:", err.Error())
+	}
+}
 func handleConnection(connectionObj net.Conn) {
 	var requestBufferQueue []byte
 	for {
@@ -306,8 +347,9 @@ func handleConnection(connectionObj net.Conn) {
 			req.Body = requestBufferQueue[index+4 : index+4+contentLength]
 
 		}
-		closeConnection := processRequest(connectionObj, req)
-		if closeConnection {
+		res := processRequest(req)
+		handleResponse(connectionObj, &res)
+		if res.Headers["Connection"] == "close" {
 			connectionObj.Close()
 			return
 		}
